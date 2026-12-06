@@ -20,12 +20,6 @@ interface ThreadTimelineCache {
     revision: string,
     build: () => ThreadTimelineResponse,
   ): ThreadTimelineResponse;
-  getOrBuildAsync(
-    threadId: string,
-    key: string,
-    revision: string,
-    build: () => Promise<ThreadTimelineResponse>,
-  ): Promise<ThreadTimelineResponse>;
   invalidateThread(threadId: string): void;
   readonly size: number;
 }
@@ -58,35 +52,6 @@ export function createThreadTimelineCache(
     totalBytes -= entry.bytes;
   }
 
-  const pending = new Map<
-    string,
-    {
-      revision: string;
-      threadId: string;
-      promise: Promise<ThreadTimelineResponse>;
-    }
-  >();
-  function remember(
-    threadId: string,
-    key: string,
-    revision: string,
-    value: ThreadTimelineResponse,
-  ): void {
-    deleteEntry(key);
-    const bytes = timelineWindowJsonLength(value);
-    if (bytes <= maxEntryBytes) {
-      entries.set(key, { bytes, response: value, revision, threadId });
-      totalBytes += bytes;
-      while (entries.size > maxEntries || totalBytes > maxBytes) {
-        const oldest = entries.keys().next().value;
-        if (oldest === undefined) {
-          break;
-        }
-        deleteEntry(oldest);
-      }
-    }
-  }
-
   return {
     getOrBuild(threadId, key, revision, build) {
       const cached = entries.get(key);
@@ -100,37 +65,21 @@ export function createThreadTimelineCache(
       }
 
       const value = build();
-      remember(threadId, key, revision, value);
+      const bytes = timelineWindowJsonLength(value);
+      if (bytes <= maxEntryBytes) {
+        entries.set(key, { bytes, response: value, revision, threadId });
+        totalBytes += bytes;
+        while (entries.size > maxEntries || totalBytes > maxBytes) {
+          const oldest = entries.keys().next().value;
+          if (oldest === undefined) {
+            break;
+          }
+          deleteEntry(oldest);
+        }
+      }
       return value;
     },
-    async getOrBuildAsync(threadId, key, revision, build) {
-      const cached = entries.get(key);
-      if (cached?.revision === revision) {
-        entries.delete(key);
-        entries.set(key, cached);
-        return cached.response;
-      }
-      const existing = pending.get(key);
-      if (existing?.revision === revision) return existing.promise;
-      const entry = {
-        revision,
-        threadId,
-        promise: Promise.resolve().then(build),
-      };
-      pending.set(key, entry);
-      try {
-        const value = await entry.promise;
-        if (pending.get(key) === entry)
-          remember(threadId, key, revision, value);
-        return value;
-      } finally {
-        if (pending.get(key) === entry) pending.delete(key);
-      }
-    },
     invalidateThread(threadId) {
-      for (const [key, entry] of pending) {
-        if (entry.threadId === threadId) pending.delete(key);
-      }
       for (const [key, entry] of entries) {
         if (entry.threadId === threadId) {
           deleteEntry(key);

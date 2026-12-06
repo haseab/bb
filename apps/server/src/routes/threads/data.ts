@@ -239,10 +239,10 @@ export function registerThreadDataRoutes(app: Hono, deps: AppDeps): void {
     });
   });
 
-  get(routes.timeline, async (context, query) => {
+  get(routes.timeline, (context, query) => {
     const thread = requirePublicThread(deps.db, context.req.param("id"));
     return context.json(
-      await timelineWindows.read(
+      timelineWindows.read(
         thread,
         {
           deferContent: query.deferContent === "true",

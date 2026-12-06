@@ -1,4 +1,3 @@
-import { closeDatabaseWorker } from "./services/database/client.js";
 import { initializeRestartAdmission } from "./services/system/local-restart.js";
 import { createDesktopAppUpdateService } from "./services/system/desktop-app-update.js";
 import {
@@ -592,7 +591,6 @@ export async function runServer(serverConfig: ServerConfig): Promise<void> {
       await tunnelIngress.closeAll();
       await closeWebSockets();
       await closeServer;
-      await closeDatabaseWorker(db);
     })();
     return shutdownPromise;
   };
