@@ -1,11 +1,5 @@
-import { runDatabaseTask } from "../database/client.js";
 import { performance } from "node:perf_hooks";
-import {
-  getAppSettings,
-  getLatestThreadSequence,
-  getThread,
-  getThreadEventRewriteGeneration,
-} from "@bb/db";
+import { getAppSettings, getLatestThreadSequence, getThread } from "@bb/db";
 import {
   DEFAULT_COMPLETED_TURN_DISPLAY,
   type AppSettings,
@@ -25,6 +19,7 @@ import type { ThreadTimelineSubscriber } from "../../ws/hub.js";
 import { resolveProviderPlanCommand } from "../providers/provider-plan-command.js";
 import { observeTimelinePushTrace } from "../system/turn-trace.js";
 import {
+  buildThreadTimelineWithProfile,
   resolveThreadTimelineSurface,
   THREAD_TIMELINE_DEFAULT_SEGMENT_LIMIT,
   THREAD_TIMELINE_SEGMENT_LIMIT_MAX,
@@ -73,8 +68,6 @@ interface TargetPushes {
 }
 
 interface ThreadPushSchedule {
-  running: boolean;
-  rerun: boolean;
   nextAllowedAt: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
@@ -84,7 +77,7 @@ export interface ThreadTimelineWindows {
     thread: Thread,
     request: ThreadTimelineWindowRequest,
     afterTag: string | undefined,
-  ): Promise<ThreadTimelineReadResponse>;
+  ): ThreadTimelineReadResponse;
 }
 
 export function resolveThreadProviderDisplayName(
@@ -134,10 +127,10 @@ export function createThreadTimelineWindows(
     logger: deps.logger,
   });
 
-  async function buildWindow(
+  function buildWindow(
     thread: Thread,
     request: ThreadTimelineWindowRequest,
-  ): Promise<ThreadTimelineResponse> {
+  ): ThreadTimelineResponse {
     const providerDisplayName = resolveThreadProviderDisplayName(
       deps,
       thread.providerId,
@@ -166,7 +159,7 @@ export function createThreadTimelineWindows(
       providerDisplayName,
       summarizeShellCommands: settings.summarizeShellCommands,
     };
-    return timelineCache.getOrBuildAsync(
+    return timelineCache.getOrBuild(
       thread.id,
       buildThreadTimelineCacheKey({
         threadId: thread.id,
@@ -181,22 +174,17 @@ export function createThreadTimelineWindows(
         surface: resolveThreadTimelineSurface(deps.db, thread, surfaceOptions)
           .cacheKey,
       }),
-      async () => {
-        const { profile, response: built } = await runDatabaseTask(
+      () => {
+        const { profile, response: built } = buildThreadTimelineWithProfile(
           deps.db,
-          "timeline",
+          thread,
           {
-            thread,
-            generation: getThreadEventRewriteGeneration(thread.id),
-            options: {
-              ...surfaceOptions,
-              eventBudget: deps.config.featureFlags.timelineWindowEventBudget,
-              maxSeq,
-              page: request.page,
-              summaryOnly: request.summaryOnly,
-            },
+            ...surfaceOptions,
+            eventBudget: deps.config.featureFlags.timelineWindowEventBudget,
+            maxSeq,
+            page: request.page,
+            summaryOnly: request.summaryOnly,
           },
-          deps.logger,
         );
         slowTimelineBuildLogger.log({ profile, threadId: thread.id });
         const window = shortenTimelineResponseOutputs(built, {
@@ -208,20 +196,19 @@ export function createThreadTimelineWindows(
     );
   }
 
-  async function pushTarget(
+  function pushTarget(
     thread: Thread,
     target: ThreadTimelineSubscriptionTarget,
-  ): Promise<TargetPushes | null> {
+  ): TargetPushes | null {
     const segmentLimit =
       target.segmentLimit ?? THREAD_TIMELINE_DEFAULT_SEGMENT_LIMIT;
     if (segmentLimit > THREAD_TIMELINE_SEGMENT_LIMIT_MAX) {
       return null;
     }
-    if (
-      !deps.hub
-        .listThreadTimelineSubscribers(target)
-        .some(({ baseline }) => baseline.kind !== "pending")
-    ) {
+    const subscribers = deps.hub
+      .listThreadTimelineSubscribers(target)
+      .filter(({ baseline }) => baseline.kind !== "pending");
+    if (subscribers.length === 0) {
       return null;
     }
     const request: ThreadTimelineWindowRequest = {
@@ -231,11 +218,7 @@ export function createThreadTimelineWindows(
       summaryOnly: false,
     };
     const windowKey = latestWindowKey(request, segmentLimit);
-    const response = await buildWindow(thread, request);
-    if (!pushSchedulesByThreadId.has(thread.id)) return null;
-    const subscribers = deps.hub
-      .listThreadTimelineSubscribers(target)
-      .filter(({ baseline }) => baseline.kind !== "pending");
+    const response = buildWindow(thread, request);
     const hasLegacySubscribers = subscribers.some(
       ({ baseline }) => baseline.kind === "legacy",
     );
@@ -284,7 +267,7 @@ export function createThreadTimelineWindows(
     return { pushes, response, windowKey };
   }
 
-  async function pushThread(threadId: string): Promise<void> {
+  function pushThread(threadId: string): void {
     const targets = deps.hub
       .listWatchedTargets("thread-timeline")
       .filter((target) => target.threadId === threadId);
@@ -297,7 +280,7 @@ export function createThreadTimelineWindows(
     }
     for (const target of targets) {
       const startedAt = performance.now();
-      const targetPushes = await pushTarget(thread, target);
+      const targetPushes = pushTarget(thread, target);
       if (targetPushes === null) {
         continue;
       }
@@ -322,17 +305,15 @@ export function createThreadTimelineWindows(
     }
   }
 
-  async function runScheduledPush(threadId: string): Promise<void> {
+  function runScheduledPush(threadId: string): void {
     const schedule = pushSchedulesByThreadId.get(threadId);
     if (schedule === undefined) {
       return;
     }
     schedule.timer = null;
-    schedule.running = true;
-    schedule.rerun = false;
     const startedAt = performance.now();
     try {
-      await pushThread(threadId);
+      pushThread(threadId);
     } catch (error) {
       deps.logger.warn(
         {
@@ -345,23 +326,14 @@ export function createThreadTimelineWindows(
     const finishedAt = performance.now();
     schedule.nextAllowedAt =
       finishedAt + Math.min(MAX_PUSH_PAUSE_MS, finishedAt - startedAt);
-    schedule.running = false;
-    if (schedule.rerun && pushSchedulesByThreadId.get(threadId) === schedule)
-      schedulePush(threadId);
   }
 
   function schedulePush(threadId: string): void {
     const schedule = pushSchedulesByThreadId.get(threadId) ?? {
       nextAllowedAt: 0,
       timer: null,
-      running: false,
-      rerun: false,
     };
     pushSchedulesByThreadId.set(threadId, schedule);
-    if (schedule.running) {
-      schedule.rerun = true;
-      return;
-    }
     if (schedule.timer !== null) {
       return;
     }
@@ -410,8 +382,8 @@ export function createThreadTimelineWindows(
   });
 
   return {
-    async read(thread, request, afterTag) {
-      const response = await buildWindow(thread, request);
+    read(thread, request, afterTag) {
+      const response = buildWindow(thread, request);
       const previous =
         afterTag === undefined
           ? undefined

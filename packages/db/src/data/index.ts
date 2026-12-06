@@ -398,7 +398,6 @@ export {
 } from "./events.js";
 export {
   getDatabaseDataVersion,
-  bumpThreadEventRewriteGeneration,
   getThreadEventRewriteGeneration,
 } from "./event-rewrite-generation.js";
 export {

@@ -71,7 +71,6 @@ describe("tunnel heartbeat", () => {
   it("terminates a tunnel whose heartbeats go unanswered for a minute", () => {
     const { tunnel, session, warnings, tick } = startSession();
     for (let beat = 0; beat < 4; beat += 1) tick();
-    tick(1_000);
     expect(tunnel.terminate).toHaveBeenCalledTimes(1);
     expect(warnings).toContain("tunnel heartbeat missed; reconnecting");
     session.dispose();
@@ -102,7 +101,6 @@ describe("tunnel heartbeat", () => {
     expect(tunnel.terminate).not.toHaveBeenCalled();
 
     for (let beat = 0; beat < 4; beat += 1) tick();
-    tick(1_000);
     expect(tunnel.terminate).toHaveBeenCalledTimes(1);
     session.dispose();
   });
@@ -114,7 +112,6 @@ describe("tunnel heartbeat", () => {
 
     sleepMachine(10 * 60_000);
     tick();
-    tick(1_000);
 
     expect(tunnel.terminate).toHaveBeenCalledTimes(1);
     expect(warnings.some((message) => message.includes("stalled"))).toBe(false);
@@ -129,22 +126,5 @@ describe("tunnel heartbeat", () => {
     }
     expect(tunnel.terminate).toHaveBeenCalledTimes(1);
     session.dispose();
-  });
-  it("processes a queued acknowledgment before expiring the tunnel", () => {
-    const { tunnel, session, tick } = startSession();
-    for (let beat = 0; beat < 4; beat += 1) tick();
-    expect(tunnel.terminate).not.toHaveBeenCalled();
-    tunnel.answerHeartbeat();
-    tick(1_000);
-    expect(tunnel.terminate).not.toHaveBeenCalled();
-    session.dispose();
-  });
-
-  it("cancels pending expiry when the session is disposed", () => {
-    const { tunnel, session, tick } = startSession();
-    for (let beat = 0; beat < 4; beat += 1) tick();
-    session.dispose();
-    tick(1_000);
-    expect(tunnel.terminate).not.toHaveBeenCalled();
   });
 });

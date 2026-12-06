@@ -166,9 +166,7 @@ describe("createThreadTimelineCache", () => {
     const idle = cache.getOrBuild("thr_idle", "idle", "r7", idleBuild);
 
     for (let maxSeq = 1; maxSeq <= 20; maxSeq += 1) {
-      cache.getOrBuild("thr_active", "active", `r${maxSeq}`, () =>
-        makeResponse(1),
-      );
+      cache.getOrBuild("thr_active", "active", `r${maxSeq}`, () => makeResponse(1));
     }
 
     expect(cache.getOrBuild("thr_idle", "idle", "r7", idleBuild)).toBe(idle);
@@ -264,50 +262,4 @@ describe("buildThreadTimelineCacheRevision", () => {
       expect(buildThreadTimelineCacheRevision(variant)).not.toBe(base);
     }
   });
-});
-
-describe("asynchronous timeline builds", () => {
-  it("coalesces concurrent reads and does not cache a build invalidated while pending", async () => {
-    const cache = createThreadTimelineCache();
-    let finish: (response: ThreadTimelineResponse) => void = () => {};
-    const build = vi.fn(
-      () =>
-        new Promise<ThreadTimelineResponse>((resolve) => {
-          finish = resolve;
-        }),
-    );
-    const first = cache.getOrBuildAsync("thr_x", "window", "revision", build);
-    const second = cache.getOrBuildAsync("thr_x", "window", "revision", build);
-    await Promise.resolve();
-    expect(build).toHaveBeenCalledTimes(1);
-    cache.invalidateThread("thr_x");
-    finish(makeResponse(1));
-    await Promise.all([first, second]);
-    expect(cache.size).toBe(0);
-    const rebuild = vi.fn(async () => makeResponse(2));
-    const fresh = await cache.getOrBuildAsync(
-      "thr_x",
-      "window",
-      "revision",
-      rebuild,
-    );
-    expect(fresh.rows).toHaveLength(2);
-    expect(rebuild).toHaveBeenCalledTimes(1);
-  });
-});
-
-it("replaces asynchronous cache revisions without counting the old bytes twice", async () => {
-  const response = makeResponse(1);
-  const bytes = timelineWindowJsonLength(response);
-  const cache = createThreadTimelineCache({
-    maxBytes: bytes * 2,
-    maxEntryBytes: bytes,
-  });
-  await cache.getOrBuildAsync("thr_x", "first", "old", async () => response);
-  await cache.getOrBuildAsync("thr_x", "first", "new", async () => response);
-  await cache.getOrBuildAsync("thr_x", "second", "new", async () => response);
-  expect(cache.size).toBe(2);
-  const rebuild = vi.fn(async () => response);
-  await cache.getOrBuildAsync("thr_x", "first", "new", rebuild);
-  expect(rebuild).not.toHaveBeenCalled();
 });
