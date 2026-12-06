@@ -1,8 +1,8 @@
+import { runDatabaseTask } from "../services/database/client.js";
 import { performance } from "node:perf_hooks";
 import { Buffer } from "node:buffer";
 import { and, desc, eq, gt, lt, sql } from "drizzle-orm";
 import {
-  appendDaemonEventsInTransaction,
   deriveStoredEventItemFields,
   getThread,
   getLatestThreadSequence,
@@ -1230,9 +1230,11 @@ export function registerInternalEventRoutes(app: Hono, deps: AppDeps): void {
       const postableEvents = labelledEntries.map((entry) => entry.envelope);
       let appendResult: AppendDaemonEventsResult;
       try {
-        appendResult = deps.db.transaction(
-          (tx) => appendDaemonEventsInTransaction(tx, eventInputs),
-          { behavior: "immediate" },
+        appendResult = await runDatabaseTask(
+          deps.db,
+          "append",
+          eventInputs,
+          deps.logger,
         );
       } catch (error) {
         if (error instanceof MissingStoredTurnStartedError) {

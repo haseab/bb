@@ -1,7 +1,7 @@
+import { runDatabaseTask } from "../database/client.js";
 import { performance } from "node:perf_hooks";
 import {
-  advanceThreadPruning,
-  getNextThreadPruningPolicy,
+  bumpThreadEventRewriteGeneration,
   THREAD_PRUNING_POLICIES,
 } from "@bb/db";
 import type { AppDeps } from "../../types.js";
@@ -35,10 +35,26 @@ export async function runThreadPruningSweep(
       performance.now() - startedAt < limits.elapsedBudgetMs &&
       completed.size < THREAD_PRUNING_POLICIES.length
     ) {
-      const policy = getNextThreadPruningPolicy(deps.db, completed);
+      const policy = await runDatabaseTask(
+        deps.db,
+        "nextPruningPolicy",
+        [...completed],
+        deps.logger,
+      );
       if (policy === null) break;
       const advanceStartedAt = performance.now();
-      const result = advanceThreadPruning(deps.db, policy);
+      const result = await runDatabaseTask(
+        deps.db,
+        "prune",
+        policy,
+        deps.logger,
+      );
+      if (
+        result.removed > 0 &&
+        !deps.db.$client.memory &&
+        result.threadId !== null
+      )
+        bumpThreadEventRewriteGeneration(result.threadId);
       const advanceElapsedMs = performance.now() - advanceStartedAt;
       maxAdvanceMs = Math.max(maxAdvanceMs, advanceElapsedMs);
       if (advanceElapsedMs >= 50)
