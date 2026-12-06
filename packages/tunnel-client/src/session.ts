@@ -21,6 +21,7 @@ import type { TunnelClientLogger } from "./logger.js";
 
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const HEARTBEAT_DEADLINE_MS = 60_000;
+const HEARTBEAT_IO_GRACE_MS = 1_000;
 const HEARTBEAT_LATE_TICK_MS = HEARTBEAT_INTERVAL_MS + 5_000;
 const SEND_BUFFER_HIGH_WATER_BYTES = 1024 * 1024;
 const SEND_BUFFER_POLL_MS = 10;
@@ -148,6 +149,7 @@ export class TunnelSession {
   private lastHeartbeatTickAt = 0;
   private stallGraceSinceAck = false;
   private heartbeat: ReturnType<typeof setInterval> | undefined;
+  private heartbeatExpiry: ReturnType<typeof setTimeout> | undefined;
   private remoteClientCount = 0;
   private bytesReceived = 0;
   private bytesSent = 0;
@@ -196,9 +198,15 @@ export class TunnelSession {
         this.lastAck = now;
         this.stallGraceSinceAck = true;
       } else if (now - this.lastAck > HEARTBEAT_DEADLINE_MS) {
-        this.options.log.warn("tunnel heartbeat missed; reconnecting");
-        tunnel.terminate();
-        return;
+        if (this.heartbeatExpiry === undefined) {
+          const observedAck = this.lastAck;
+          this.heartbeatExpiry = setTimeout(() => {
+            this.heartbeatExpiry = undefined;
+            if (this.lastAck !== observedAck) return;
+            this.options.log.warn("tunnel heartbeat missed; reconnecting");
+            tunnel.terminate();
+          }, HEARTBEAT_IO_GRACE_MS);
+        }
       }
       this.sendRaw(HEARTBEAT_REQUEST, Buffer.byteLength(HEARTBEAT_REQUEST));
     }, HEARTBEAT_INTERVAL_MS);
@@ -208,6 +216,8 @@ export class TunnelSession {
       this.lastReceivedAt = Date.now();
       if (!isBinary) {
         if (data.toString() === HEARTBEAT_RESPONSE) {
+          clearTimeout(this.heartbeatExpiry);
+          this.heartbeatExpiry = undefined;
           this.lastAck = Date.now();
           this.lastReceivedAckAt = this.lastAck;
           this.stallGraceSinceAck = false;
@@ -224,6 +234,8 @@ export class TunnelSession {
   }
 
   dispose(): void {
+    clearTimeout(this.heartbeatExpiry);
+    this.heartbeatExpiry = undefined;
     if (this.heartbeat) clearInterval(this.heartbeat);
     for (const s of this.httpStreams.values()) s.abort.abort();
     for (const s of this.wsStreams.values())

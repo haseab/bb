@@ -41,3 +41,8 @@ deletions invalidate cached timelines and publish a history-compacted
 notification to viewers of the thread. Archiving a thread runs one live step and
 then drops the thread's live progress; the background sweep finishes archived
 threads.
+
+The background sweep executes its policy selection and each pruning advance in
+an asynchronous [database worker](database-workers.md). Its existing per-pass
+time and advance budgets still apply. Live per-thread triggers retain their
+existing synchronous transaction boundary.
